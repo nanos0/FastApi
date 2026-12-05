@@ -1,89 +1,55 @@
-import os
-from typing import Optional
-from pathlib import Path
-from pydantic import BaseModel
-from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from typing import List
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi import Body,status
-import psycopg2
-from psycopg2.extras import RealDictCursor
-import time
+from sqlalchemy.orm import Session
+from . import models, schemas
+from .database import engine, get_db
 app = FastAPI()
 
+models.Base.metadata.create_all(bind=engine)
 
-class Post(BaseModel):
-     title: str
-     content: str
-     # rating: Optional[int] = None
-     published: Optional[bool] = True
-
-
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
-DB_HOST=os.getenv("DB_HOST","localhost")
-DB_NAME = os.getenv("DB_NAME", "fastapi")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASSWORD = os.getenv("DB_PASSWORD")
-
-
-while True:
-     try:
-          conn= psycopg2.connect(host=DB_HOST, database=DB_NAME, user=DB_USER, password=DB_PASSWORD, cursor_factory=RealDictCursor)
-          cursor = conn.cursor()
-          print("connection successfull")
-          break
-     except Exception as error:
-          print("connection failed")
-          print("error: ",error)
-          time.sleep(2)
 
 @app.get("/")
 async def root():
     return {"message" : "Hello World"}
 
-@app.get("/posts")
-def get_posts():
-     cursor.execute("""SELECT * FROM posts """);
-     posts = cursor.fetchall();
-     return {"data" : posts}
+@app.get("/posts", response_model=List[schemas.Post])
+def get_posts(db: Session = Depends(get_db)):
+     posts = db.query(models.Post).all()
+     return posts
 
-@app.post("/posts", status_code=status.HTTP_201_CREATED)
-def create_post(post: Post):
-     cursor.execute("""INSERT INTO posts (title, content, published) VALUES (%s, %s, %s) RETURNING * """, (post.title, post.content, post.published));
-     newPost  = cursor.fetchone();
-     print(newPost)
-     conn.commit()
-     return {"data": newPost}
+@app.post("/posts", status_code=status.HTTP_201_CREATED, response_model=schemas.Post)
+def create_post(post: schemas.PostCreate, db: Session = Depends(get_db)):
+     newPost  = models.Post(**post.dict())
+     db.add(newPost)
+     db.commit()
+     db.refresh(newPost)
+     return newPost
 
-@app.put("/posts/{id}")
-def update_post(id: int, post: Post):
-     cursor.execute("""UPDATE posts set title = %s, content= %s, published =%s where id = %s RETURNING * """, (post.title, post.content, post.published,str(id,)));
-     updatedPost  = cursor.fetchone();
-     print(updatedPost)
-     conn.commit()
-     if not updatedPost:
+@app.put("/posts/{id}", response_model=schemas.Post)
+def update_post(id: int, post: schemas.PostCreate, db: Session = Depends(get_db)):
+     query = db.query(models.Post).filter(models.Post.id == id)
+     posts = query.first()
+     if not posts:
           raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f" post with id {id} not found")
-     return {"data": updatedPost}
+     query.update(post.dict(),synchronize_session=False)
+     db.commit()
+     return query.first()
 
 
-@app.get("/posts/{id}")
-def get_post(id: int):
-     cursor.execute("""SELECT * FROM posts WHERE id= %s """, (str(id),));
-     post = cursor.fetchone();
+@app.get("/posts/{id}", response_model=schemas.Post)
+def get_post(id: int, db: Session = Depends(get_db)):
+    
+     post = db.query(models.Post).filter(models.Post.id == id).first()
      if not post:
           raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f" post with id {id} not found")
-     return {"data" : post}
+     return  post
 
 
 @app.delete("/posts/{id}", status_code=status.HTTP_204_NO_CONTENT)
-def get_post(id: int):
-     cursor.execute("""Delete FROM posts WHERE id= %s returning * """, (str(id),));
-     post = cursor.fetchone();
-     conn.commit()
-     if not post:
+def get_post(id: int, db: Session = Depends(get_db)):
+     post = db.query(models.Post).filter(models.Post.id == id)
+     if not post.first():
           raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f" post with id {id} not found")
-     
-
-# @app.post("/post")
-# def create_post(payload: dict= Body(...)):
-#      print(payload)
-#      return {"data": payload}
+     post.delete(synchronize_session=False)
+     db.commit()
